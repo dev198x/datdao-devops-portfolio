@@ -4980,6 +4980,341 @@ Mini project: Order Service + Transactional Outbox, dùng Node.js (NestJS hoặc
 6. **Dọn dẹp**: xoá hoặc archive event PUBLISHED định kỳ để bảng outbox không phình mãi.
 7. **CDC (Debezium)** là bước nâng cấp sau, không phải điểm khởi đầu.
 `
+  },
+  {
+    id: 27,
+    slug: 'claude-code-components-overview',
+    title: "Tổng quan các thành phần của Claude Code: CLAUDE.md, Skills, Hooks, MCP, Subagents",
+    category: "AI-Agent",
+    difficulty: "Beginner",
+    readTime: "10 min read",
+    date: "2026-12-03",
+    featured: false,
+    excerpt: "AI agent = LLM + Tools + Agent loop. Giải thích từng thành phần của Claude Code: CLAUDE.md, Commands, Skills, Hooks, MCP, Subagents, Permissions, Plugins, kèm ví dụ cấu hình và cách chọn cái nào cho nhu cầu nào.",
+    tags: ["Claude Code", "AI-Agent", "MCP", "Hooks", "Skills", "Subagents", "Productivity"],
+    content: `
+# Tổng quan các thành phần của Claude Code
+
+AI agent = **LLM (bộ não) + Tools (tay chân) + Agent loop (vòng lặp điều phối)**. Claude Code và Codex là các agent harness: chúng cho LLM tự đọc code, sửa file, chạy lệnh và lặp lại cho đến khi xong task.
+
+Bài này tổng hợp các thành phần của Claude Code, giải thích mỗi thành phần dùng để làm gì, kèm ví dụ cấu hình và cách chọn thành phần phù hợp.
+
+## Bức tranh tổng thể
+
+- **LLM**: bộ não, chỉ suy luận.
+- **Tools**: tay chân, do LLM gọi.
+- **Agent loop**: hệ thần kinh, chạy vòng nghĩ → làm → quan sát → lặp (do harness điều phối).
+- **CLAUDE.md**: sổ tay quy tắc dự án, tự nạp mỗi phiên.
+- **Commands**: lệnh tắt, user gọi bằng \`/ten-lenh\`.
+- **Skills**: sách hướng dẫn nghiệp vụ, LLM tự chọn.
+- **Hooks**: quy định bắt buộc, harness chạy theo event.
+- **MCP**: cổng USB-C ra thế giới bên ngoài, LLM gọi tool của MCP server.
+- **Subagents**: đồng nghiệp làm song song, LLM giao việc qua tool \`Task\`.
+- **Permissions**: bảo vệ và phân quyền, do harness thực thi.
+- **Plugins**: bộ đồ nghề đóng gói, user cài đặt.
+
+![Claude Code architecture](/images/claude-code-architecture.svg)
+
+Mỗi lần LLM gọi tool, harness chạy **PreToolUse hook** và kiểm tra permission trước, rồi chạy **PostToolUse hook** sau. Vòng lặp dừng khi LLM báo xong task; lúc đó **Stop hook** chạy.
+
+## 1. Lõi: LLM, Agent loop, Tools, Context window
+
+Điểm khác giữa agent và chatbot là **vòng lặp**: LLM tự quyết định gọi tool, đọc kết quả rồi quyết định bước tiếp theo, cho đến khi xong task.
+
+- **LLM**: suy luận và ra quyết định (Claude Opus/Sonnet, GPT...). LLM chỉ sinh ra text, nó không tự chạy lệnh được.
+- **Agent loop**: \`think → act (gọi tool) → observe (đọc kết quả) → lặp lại\`. Harness (Claude Code) là phần thực sự chạy tool.
+
+Built-in tools có sẵn:
+
+- **File**: \`Read\`, \`Write\`, \`Edit\` để đọc, tạo, sửa file.
+- **Tìm kiếm**: \`Grep\`, \`Glob\` để tìm nội dung và tìm file theo pattern.
+- **Shell**: \`Bash\` để chạy test, build, git.
+- **Web**: \`WebFetch\`, \`WebSearch\` để đọc trang web và tìm kiếm.
+- **Điều phối**: \`Task\`, \`TodoWrite\` để gọi subagent và quản lý danh sách việc.
+
+**Context window** là giới hạn số token LLM nhớ được trong một phiên. Khi gần đầy, agent tự **compact** (tóm tắt) lịch sử, nên có thể mất chi tiết. Cách tiết kiệm context:
+
+- Dùng subagent cho việc tìm kiếm rộng.
+- Dùng skill thay vì nhồi quy trình vào CLAUDE.md.
+- Chỉ bật MCP server cần thiết.
+- \`/clear\` khi chuyển sang task mới.
+
+## 2. Memory: CLAUDE.md
+
+\`CLAUDE.md\` được **tự động nạp vào mỗi phiên**. File này lưu quy tắc, stack và lệnh hay dùng của dự án, để agent không phải hỏi lại.
+
+- **User**: \`~/.claude/CLAUDE.md\`, áp dụng cho mọi dự án của bạn.
+- **Project**: \`./CLAUDE.md\`, dùng chung cả team (commit lên git).
+- **Thư mục con**: \`./src/api/CLAUDE.md\`, nạp khi agent làm việc trong thư mục đó.
+
+\`\`\`markdown
+# CLAUDE.md
+- Stack: NestJS + PostgreSQL, Node 20
+- Test: \`npm run test\` trước khi commit
+- Không sửa file trong /migrations đã chạy
+- Commit message theo Conventional Commits
+\`\`\`
+
+Nên giữ file ngắn gọn vì CLAUDE.md tốn context ở mọi phiên. Quy trình dài thì đưa vào skill.
+
+## 3. Commands (slash commands)
+
+Command là **prompt template do user gọi** bằng \`/ten-lenh\`. Dùng command cho việc lặp lại mà bạn muốn tự quyết định khi nào chạy.
+
+- Vị trí: \`.claude/commands/*.md\` (project) hoặc \`~/.claude/commands/\` (user).
+- \`$ARGUMENTS\` (hoặc \`$1\`, \`$2\`) nhận tham số user truyền vào.
+- Built-in commands: \`/clear\`, \`/compact\`, \`/init\`, \`/mcp\`, \`/agents\`, \`/hooks\`, \`/permissions\`...
+
+\`\`\`markdown
+---
+description: Tạo REST endpoint mới
+argument-hint: <resource-name>
+---
+Tạo CRUD endpoint cho resource $ARGUMENTS theo chuẩn NestJS:
+controller, service, DTO có class-validator, unit test.
+\`\`\`
+
+File trên đặt tại \`.claude/commands/create-endpoint.md\`. Cách gọi: \`/create-endpoint orders\`. Ví dụ khác: \`/debug-api\`, \`/review-pr\`.
+
+Các phiên bản Claude Code gần đây đang dần gộp command vào skill (skill cũng gọi được bằng \`/\`). Phần khái niệm ở trên vẫn đúng.
+
+## 4. Skills
+
+Skill là **hướng dẫn quy trình nhiều bước mà LLM tự chọn** khi thấy task phù hợp với \`description\`. Mỗi skill là một thư mục có \`SKILL.md\`, có thể kèm scripts và tài liệu.
+
+Skill dùng cơ chế **progressive disclosure**: lúc đầu agent chỉ đọc \`name\` và \`description\` (vài chục token). Khi cần, nó mới tải toàn bộ \`SKILL.md\`, và chỉ đọc file phụ khi bước đó cần. Vì vậy có thể cài nhiều skill mà không tốn context.
+
+\`\`\`text
+.claude/skills/db-migration/
+├── SKILL.md
+├── scripts/check-locks.sql
+└── reference/zero-downtime.md
+\`\`\`
+
+\`\`\`markdown
+---
+name: db-migration
+description: Dùng khi tạo/review migration PostgreSQL, đặc biệt bảng lớn cần zero-downtime.
+---
+1. Chạy scripts/check-locks.sql để kiểm tra lock hiện tại
+2. Bảng > 1M rows: thêm cột nullable trước, backfill theo batch
+3. Đọc reference/zero-downtime.md khi cần đổi kiểu cột
+\`\`\`
+
+\`description\` quyết định khi nào skill được dùng, nên viết rõ **khi nào** dùng, không chỉ **là gì**.
+
+**Command vs Skill**
+
+- **Ai kích hoạt**: command do user gọi (\`/name\`); skill do LLM tự chọn dựa vào description.
+- **Nội dung**: command là một prompt; skill là quy trình nhiều bước kèm scripts và tài liệu.
+- **Tốn context**: command chỉ tốn khi gọi; skill rất ít (chỉ description), tải thêm khi cần.
+- **Dùng khi**: command cho việc lặp lại bạn tự quyết định lúc chạy; skill cho kiến thức nghiệp vụ agent tự áp dụng.
+
+## 5. Hooks
+
+Hook là **script do harness chạy chắc chắn** khi một event xảy ra. LLM không quyết định có chạy hook hay không. Vì vậy hook phù hợp cho quy định bắt buộc: chặn lệnh nguy hiểm, auto format, chạy test.
+
+- \`SessionStart\`: bắt đầu phiên. Nạp context (git status, ticket Jira).
+- \`UserPromptSubmit\`: user gửi prompt. Chặn prompt có secret, thêm context.
+- \`PreToolUse\`: **trước** khi tool chạy. **Chặn** lệnh nguy hiểm (\`rm -rf\`, \`DROP TABLE\`, đọc \`.env\`).
+- \`PostToolUse\`: **sau** khi tool chạy. Auto format (prettier), lint, chạy test.
+- \`Notification\`: agent cần user chú ý. Gửi thông báo qua Slack, desktop.
+- \`Stop\`: agent chính xong task. Kiểm tra test pass, bắt agent làm tiếp nếu chưa đạt.
+- \`SubagentStop\`: subagent xong task. Kiểm tra kết quả của subagent.
+- \`PreCompact\`: trước khi compact context. Backup transcript.
+- \`SessionEnd\`: kết thúc phiên. Dọn dẹp, ghi log.
+
+Cấu hình trong \`.claude/settings.json\`:
+
+\`\`\`json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Bash",
+      "hooks": [{ "type": "command", "command": ".claude/hooks/block-dangerous.sh" }]
+    }],
+    "PostToolUse": [{
+      "matcher": "Edit|Write",
+      "hooks": [{ "type": "command", "command": "npx prettier --write \\"$(jq -r .tool_input.file_path)\\"" }]
+    }]
+  }
+}
+\`\`\`
+
+Script \`.claude/hooks/block-dangerous.sh\` nhận JSON qua stdin:
+
+\`\`\`bash
+#!/usr/bin/env bash
+cmd=$(jq -r '.tool_input.command')
+if echo "$cmd" | grep -Eq 'rm -rf /|DROP TABLE|git push --force'; then
+  echo "Blocked: lệnh nguy hiểm: $cmd" >&2
+  exit 2   # exit 2 = chặn tool call, stderr được gửi lại cho LLM
+fi
+exit 0
+\`\`\`
+
+**Exit code**:
+
+- \`0\`: cho phép.
+- \`2\`: chặn và gửi stderr cho LLM tự sửa.
+- Mã khác: lỗi, hiển thị cho user nhưng không chặn.
+
+**Nguyên tắc**: việc gì *bắt buộc phải xảy ra* thì dùng hook. Việc gì nên làm thì ghi vào CLAUDE.md hoặc skill.
+
+## 6. MCP (Model Context Protocol)
+
+MCP là **giao thức mở theo mô hình client–server**, giúp agent kết nối với hệ thống bên ngoài (GitHub, Jira, Postgres, Slack, AWS...). Claude Code đóng vai MCP client; mỗi hệ thống ngoài có một MCP server.
+
+Một MCP server cung cấp:
+
+- **Tools**: hành động, ví dụ \`create_issue\`, \`execute_sql\`.
+- **Resources**: dữ liệu để đọc, ví dụ schema DB.
+- **Prompts**: template có sẵn, trở thành slash command \`/mcp__server__prompt\`.
+
+**Transport**: \`stdio\` (process chạy local) hoặc \`HTTP\` (server remote, hỗ trợ OAuth).
+
+\`\`\`bash
+# Remote HTTP server
+claude mcp add --transport http github https://api.githubcopilot.com/mcp/
+# Local stdio server (secret lấy từ biến môi trường)
+claude mcp add postgres -- npx -y @modelcontextprotocol/server-postgres "$DATABASE_URL"
+# Xem danh sách
+claude mcp list
+\`\`\`
+
+Scope: \`local\` (chỉ bạn, dự án hiện tại), \`project\` (lưu trong \`.mcp.json\`, commit cho cả team), \`user\` (mọi dự án của bạn).
+
+**Lưu ý**:
+
+- Mỗi MCP server tốn context vì mô tả tools được nạp vào phiên. Chỉ bật server cần thiết.
+- Không ghi credential trực tiếp trong \`.mcp.json\`; dùng biến môi trường.
+- Dữ liệu trả về từ MCP có thể chứa prompt injection. Với DB production nên dùng user read-only.
+
+## 7. Subagents
+
+Subagent là **agent con có context riêng**, system prompt riêng và giới hạn tools riêng. Agent chính giao việc qua tool \`Task\` và chỉ nhận lại kết quả tóm tắt, nên context chính luôn gọn.
+
+- Vị trí: \`.claude/agents/*.md\` (project) hoặc \`~/.claude/agents/\` (user). Quản lý bằng \`/agents\`.
+- Có sẵn: \`Explore\` (tìm kiếm code, chỉ đọc), \`Plan\` (lập kế hoạch), \`general-purpose\`.
+- Dùng khi: tìm kiếm rộng trong codebase lớn, review code độc lập, chạy nhiều task song song.
+
+\`\`\`markdown
+---
+name: code-reviewer
+description: Review code sau khi sửa, tập trung security và performance
+tools: Read, Grep, Glob
+model: sonnet
+---
+Bạn là senior reviewer. Kiểm tra SQL injection, N+1 query,
+missing index, secret bị hard-code. Trả về danh sách lỗi theo mức độ.
+\`\`\`
+
+File trên đặt tại \`.claude/agents/code-reviewer.md\`.
+
+**Đánh đổi**: subagent tiết kiệm context chính và chạy được song song, nhưng tốn thêm token tổng và không thấy lịch sử hội thoại của agent chính.
+
+## 8. Permissions & Settings
+
+Permissions quyết định **agent được tự làm gì, phải hỏi gì, và bị cấm gì**.
+
+Các permission mode:
+
+- \`default\`: hỏi user trước khi sửa file hoặc chạy lệnh.
+- \`acceptEdits\`: tự động chấp nhận sửa file, vẫn hỏi khi chạy lệnh.
+- \`plan\`: chỉ đọc và lập kế hoạch, không sửa gì.
+- \`bypassPermissions\`: không hỏi gì. Nguy hiểm, chỉ dùng trong sandbox/container.
+
+\`\`\`json
+{
+  "permissions": {
+    "allow": ["Bash(npm run test:*)", "Bash(git status)"],
+    "ask":   ["Bash(git commit:*)"],
+    "deny":  ["Read(./.env)", "Read(./secrets/**)", "Bash(git push:*)"]
+  }
+}
+\`\`\`
+
+Thứ tự ưu tiên: \`deny\` > \`ask\` > \`allow\`.
+
+**Settings có nhiều cấp** (cấp sau ghi đè cấp trước):
+
+- **User**: \`~/.claude/settings.json\`, không commit.
+- **Project**: \`.claude/settings.json\`, commit và dùng chung cho team.
+- **Local**: \`.claude/settings.local.json\`, cấu hình cá nhân, không commit.
+- **Enterprise**: managed policy do admin cấu hình, không ghi đè được.
+
+## 9. Plugins, Headless và Agent SDK
+
+**Plugins** đóng gói commands, skills, hooks, subagents và MCP servers thành một gói. Plugin được cài qua marketplace (\`/plugin\`), giúp cả team dùng chung một bộ cấu hình.
+
+\`\`\`text
+my-plugin/
+├── .claude-plugin/plugin.json
+├── commands/
+├── skills/
+├── agents/
+├── hooks/hooks.json
+└── .mcp.json
+\`\`\`
+
+**Headless mode** chạy agent không cần giao diện, dùng trong CI/CD hoặc script:
+
+\`\`\`bash
+claude -p "Review các thay đổi trong PR này, tập trung security" \\
+  --output-format json \\
+  --allowedTools "Read,Grep,Glob"
+\`\`\`
+
+**Claude Agent SDK** (TypeScript / Python) dùng để tự xây agent riêng với cùng cơ chế: tools, hooks, MCP, subagents, permissions.
+
+\`\`\`typescript
+import { query } from "@anthropic-ai/claude-agent-sdk";
+
+for await (const msg of query({
+  prompt: "Tìm các endpoint chưa có rate limit",
+  options: { allowedTools: ["Read", "Grep", "Glob"], permissionMode: "plan" },
+})) {
+  if (msg.type === "result") console.log(msg.result);
+}
+\`\`\`
+
+## 10. Khi nào dùng cái gì
+
+- **Agent luôn nhớ quy tắc dự án**: CLAUDE.md.
+- **Việc lặp lại, bạn tự quyết định lúc nào chạy**: Command.
+- **Quy trình phức tạp, agent tự áp dụng khi cần**: Skill.
+- **Việc phải chắc chắn xảy ra, hoặc chặn hành động nguy hiểm**: Hook.
+- **Kết nối hệ thống ngoài (Jira, DB, GitHub)**: MCP.
+- **Task lớn, cần context riêng hoặc chạy song song**: Subagent.
+- **Giới hạn agent được làm gì**: Permissions.
+- **Chia sẻ toàn bộ setup cho team**: Plugin.
+- **Chạy tự động trong CI/CD hoặc xây agent riêng**: Headless / Agent SDK.
+
+Cấu trúc thư mục tham khảo:
+
+\`\`\`text
+project/
+├── CLAUDE.md                 # quy tắc dự án
+├── .mcp.json                 # MCP servers dùng chung
+└── .claude/
+    ├── settings.json         # hooks, permissions (commit)
+    ├── settings.local.json   # cấu hình cá nhân (không commit)
+    ├── commands/             # /create-endpoint, /debug-api
+    ├── skills/               # db-migration/, api-design/
+    ├── agents/               # code-reviewer.md
+    └── hooks/                # block-dangerous.sh
+\`\`\`
+
+## Tổng kết
+
+1. **Agent = LLM + Tools + Agent loop**; Claude Code là harness chạy vòng lặp đó.
+2. **CLAUDE.md** cho quy tắc luôn nhớ, **Skill** cho quy trình nhiều bước, **Command** cho việc bạn chủ động gọi.
+3. **Hook** cho việc bắt buộc; CLAUDE.md chỉ là lời nhắc, LLM có thể bỏ qua.
+4. **MCP** nối hệ thống ngoài, nhưng mỗi server tốn context và có rủi ro prompt injection.
+5. **Subagent** giữ context chính gọn, đổi lại tốn thêm token.
+6. **Permissions** deny trước allow; \`bypassPermissions\` chỉ dùng trong sandbox.
+7. **Plugin** đóng gói cả bộ để team dùng chung.
+`
   }
 ];
 
