@@ -5353,6 +5353,434 @@ project/
 6. **Permissions** deny trước allow; \`bypassPermissions\` chỉ dùng trong sandbox.
 7. **Plugin** đóng gói cả bộ để team dùng chung.
 `
+  },
+  {
+    id: 28,
+    slug: 'refactor-adonisjs-to-nestjs-monorepo-roadmap',
+    title: "Lộ trình refactor AdonisJS sang NestJS Monorepo mà giữ nguyên 100% behavior",
+    category: "DevOps",
+    difficulty: "Advanced",
+    readTime: "12 min read",
+    date: "2026-12-03",
+    featured: false,
+    excerpt: "Refactor không đổi behavior thì cần chứng minh bằng test, không bằng cảm giác. Hoàn thiện và làm ổn định bộ test (black-box, E2E, golden master, differential, DB diff, side-effect) trên hệ thống cũ trước khi tạo repo mới, rồi shadow traffic và cutover.",
+    tags: ["Refactoring", "NestJS", "AdonisJS", "Monorepo", "Testing", "Migration"],
+    content: `
+# Lộ trình refactor AdonisJS sang NestJS Monorepo mà giữ nguyên 100% behavior
+
+Chuyển backend từ AdonisJS sang NestJS và gom về monorepo nghe có vẻ chỉ là đổi framework. Thực tế rủi ro nằm ở chỗ khác: hệ thống cũ có hàng trăm hành vi ngầm (status code lạ, header, thứ tự field, TTL của Redis key, cách xử lý lỗi) mà không ai ghi lại. Mục tiêu "giữ nguyên 100% behavior" chỉ đạt được khi bạn có cách đo được nó.
+
+Bài này mô tả lộ trình mình áp dụng, tập trung vào phần quan trọng nhất: các lớp test để chứng minh hệ thống mới hành xử giống hệt hệ thống cũ.
+
+## Nguyên tắc chính
+
+**Test phải xác nhận behavior quan sát được từ bên ngoài, không test implementation.**
+
+Behavior quan sát được gồm:
+
+- Status code và body của response
+- Headers (cache, cookie, content-type, CORS)
+- Trạng thái dữ liệu trong database sau khi gọi API
+- Redis key, TTL, và queue job được tạo ra
+- Các lời gọi outbound tới external API
+
+Nếu test của bạn import một class của Adonis hay mock một provider của Nest, test đó sẽ chết cùng framework. Test chỉ đáng giá khi nó chạy được cho cả hệ thống cũ lẫn mới mà không sửa một dòng.
+
+**Repo legacy là bất biến trong suốt quá trình migrate.** Không sửa, không refactor, không thêm test vào repo cũ. Hệ thống cũ chỉ được deploy nguyên trạng và được xem như một black box. Nhờ vậy nó luôn là chuẩn so sánh đáng tin: nếu legacy thay đổi trong lúc đo thì bạn không còn biết mình đang so với cái gì.
+
+## Các loại testing
+
+Mỗi loại test bắt một nhóm lỗi khác nhau, nhưng **không cần làm đủ cả 8 loại**. Chọn theo rủi ro: với từng loại, hỏi "nếu loại lỗi này lọt qua thì hậu quả là gì?". Lỗi thanh toán, ghi sai dữ liệu hay sai TTL cache là lỗi đắt, đáng đầu tư. Lỗi lệch thứ tự field ở endpoint ít dùng thì không.
+
+### Nhóm nền tảng (gần như hệ thống nào cũng cần)
+
+- **Black-box API test**: viết độc lập framework, chỉ gọi qua \`API_BASE_URL\`. Cùng một suite chạy được cho cả hệ thống cũ và mới.
+- **Golden master / snapshot**: ghi lại response của hệ thống cũ rồi so với hệ thống mới. Bắt được những thay đổi mà không ai nghĩ tới để viết assertion. Đây là cách verify mạnh nhất.
+- **Differential testing (kèm A/A test)**: gửi cùng một request tới cả cũ và mới, rồi diff response. A/A test (cũ so với chính nó, kỳ vọng 0 diff) chứng minh bộ test ổn định, nếu thiếu thì không tin được kết quả.
+
+### Nhóm chọn theo rủi ro
+
+- **E2E test** (Playwright, đổi base URL qua biến môi trường): cần khi frontend có luồng người dùng quan trọng. Nếu API đã được black-box test kỹ thì chỉ cần giữ vài luồng chính.
+- **Function test**: cần khi logic nghiệp vụ phức tạp (tính giá, state machine). Unit test gắn với code Adonis không tái sử dụng được, nên cần viết lại business logic thuần thành package riêng trong repo mới (port, không sửa repo legacy). Nếu controller chỉ làm CRUD thì giá trị thấp.
+- **Mutation testing**: đo chất lượng của chính bộ test bằng cách cố tình đổi code (đổi \`>\` thành \`>=\`, bỏ một dòng, đảo điều kiện) rồi xem test có đỏ không. Coverage cho biết code có được chạy qua, mutation score cho biết test có thật sự bắt được lỗi. Áp dụng tự động cho package domain (logic thuần, chạy nhanh); với black-box suite qua HTTP thì làm thủ công có chọn lọc ở các endpoint quan trọng, vì mỗi mutant phải khởi động lại service và chạy lại cả suite.
+- **DB state diff**: cần khi có nhiều endpoint ghi dữ liệu, bằng cách so sánh document trong MongoDB sau khi gọi. Nếu API gần như chỉ đọc thì có thể bỏ.
+- **Side-effect test**: cần khi có Redis, queue hoặc gọi external API (email, thanh toán). Kiểm tra outbound call, Redis key, TTL, queue job. Nếu không có các thành phần này thì bỏ.
+- **Shadow traffic**: cần khi traffic production lớn và đa dạng, và có hạ tầng mirror an toàn. Mirror traffic production sang API mới (chỉ đọc) để phát hiện edge case thật. Với hệ thống nhỏ, canary cutover kèm rollback nhanh có thể thay thế.
+
+### Thế nào là đủ
+
+Tiêu chí đủ thực tế hơn số loại test:
+
+- A/A test cho 0 diff.
+- Mọi endpoint có case thành công và các case lỗi chính.
+- Suite bắt được một thay đổi cố ý.
+- Các khoảng trống còn lại được ghi lại và chấp nhận có chủ đích, kèm cách giảm rủi ro (canary, rollback).
+
+### Phân biệt Golden master và Differential testing
+
+Hai loại này hay bị nhầm vì cùng so hệ thống mới với hệ thống cũ. Khác biệt duy nhất cần nhớ: **lúc so sánh, hệ thống cũ có đang chạy hay không.**
+
+- **Golden master** giống so bài làm với đáp án đã chép sẵn. Legacy chỉ cần chạy một lần để ghi đáp án.
+- **Differential testing** giống hai người cùng làm một đề rồi so kết quả ngay. Legacy phải chạy cùng lúc.
+
+\`\`\`text
+Golden master
+  Ghi (một lần):   request → legacy        → lưu response vào file golden/*.json
+  So (mỗi lần):    request → hệ thống mới  → so với file golden/*.json
+                   (legacy có thể đã tắt)
+
+Differential testing
+  Mỗi request:     request → legacy        → response A  ┐
+                   request → hệ thống mới  → response B  ┴→ A có bằng B không?
+                   (legacy phải đang chạy)
+\`\`\`
+
+**Golden master: chọn khi**
+
+- Muốn một lưới an toàn nhanh, ổn định, chạy trong mọi PR của CI mà không cần dựng legacy kèm theo.
+- Danh sách request quan trọng đã biết trước (các endpoint chính, các case lỗi chính).
+- Muốn lưu chuẩn vào Git để review được.
+- Cần để ý: snapshot chỉ phủ những request đã ghi, và hỏng khi dữ liệu seed đổi. Dữ liệu động (timestamp, id ngẫu nhiên) phải chuẩn hoá trước khi lưu.
+
+**Differential testing: chọn khi**
+
+- Muốn so trên rất nhiều request, kể cả request sinh tự động hoặc ngẫu nhiên, mà không phải ghi từng cái trước.
+- Cần so cả trạng thái sau khi gọi (document trong MongoDB, Redis key) ở endpoint ghi dữ liệu.
+- Dữ liệu thay đổi thường xuyên nên snapshot cố định không còn đúng.
+- Cần để ý: tốn hạ tầng hơn vì phải chạy legacy cùng một database riêng, và dữ liệu hai bên phải giống hệt nhau mới so được.
+
+**A/A test: luôn chạy trước khi tin kết quả differential.** Cho legacy so với chính nó (hai instance, hai database cùng seed). Kết quả đúng là 0 diff. Nếu còn diff thì lỗi ở bộ test (field động chưa chuẩn hoá, seed không cố định), không phải ở code mới.
+
+Ví dụ cùng một endpoint \`GET /orders?status=paid\`:
+
+- Golden master: bạn ghi sẵn response của legacy cho đúng request này. Sau này mỗi PR chỉ so lại với file, nhanh và không cần legacy. Nhưng nếu hệ thống mới sai ở \`status=refunded\` mà bạn chưa ghi case đó, golden master không biết.
+- Differential: một script sinh nhiều giá trị \`status\` (kể cả giá trị lạ) và gửi cả hai hệ thống, tìm ra \`status=refunded\` trả khác nhau. Nhưng nó chạy chậm hơn và cần legacy đang sống.
+
+Cách phối hợp thực tế:
+
+1. **A/A test** trước, để chắc rằng thước đo đáng tin.
+2. **Golden master** làm lưới an toàn chạy trong mỗi PR.
+3. **Differential** chạy rộng hơn theo lịch hoặc trước cutover để bắt những gì danh sách cố định bỏ sót.
+
+## Lộ trình theo giai đoạn
+
+Nguyên tắc sắp xếp: **hoàn thiện và làm ổn định toàn bộ bộ test trên hệ thống cũ trước (không sửa code legacy), rồi mới tạo repo mới.** Khi repo NestJS ra đời, bộ test đã là một thước đo đáng tin, và mỗi lần diff đỏ chắc chắn là do code mới.
+
+\`\`\`text
+Phase 0  Đóng băng behavior        → golden master, black-box suite, E2E
+Phase 1  Hoàn thiện bộ test        → differential, DB diff, side-effect, A/A test
+         ── GATE: test freeze, chưa đạt thì chưa tạo repo mới ──
+Phase 2  Port business logic       → packages/domain trong repo mới + mutation testing
+         ── GATE: mutation score của domain đạt ngưỡng ──
+Phase 3  Dựng app NestJS           → apps/api, packages/* (chạy suite làm gate)
+Phase 4  Chạy suite trên NestJS    → sửa diff cho tới khi 0 diff
+Phase 5  Shadow traffic            → mirror production, chỉ đọc
+Phase 6  Cutover từng phần         → canary theo route, rollback nhanh
+\`\`\`
+
+## Phase 0: Đóng băng behavior của hệ thống cũ
+
+Trước khi viết một dòng NestJS, hãy chụp lại hệ thống cũ. Chạy black-box suite với một biến môi trường duy nhất:
+
+\`\`\`typescript
+// tests/blackbox/users.spec.ts
+const BASE_URL = process.env.API_BASE_URL;
+if (!BASE_URL) throw new Error("API_BASE_URL is required");
+
+describe("GET /users/:id", () => {
+  it("returns 404 with the legacy error shape", async () => {
+    const res = await fetch(BASE_URL + "/users/does-not-exist");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({
+      errors: [{ message: "E_ROW_NOT_FOUND: Row not found" }],
+    });
+  });
+});
+\`\`\`
+
+Chú ý ví dụ trên cố ý giữ nguyên error shape cũ, kể cả khi nó "xấu". Refactor không phải lúc sửa API contract. Muốn sửa thì làm sau khi cutover xong, trong một thay đổi riêng.
+
+Sau đó ghi golden master: gọi một danh sách request cố định vào hệ thống cũ và lưu response ra file.
+
+\`\`\`typescript
+// scripts/record-golden.ts
+import { writeFileSync } from "node:fs";
+
+const cases = [
+  { name: "list-users-page-1", method: "GET", path: "/users?page=1&limit=20" },
+  { name: "get-user-not-found", method: "GET", path: "/users/does-not-exist" },
+];
+
+for (const c of cases) {
+  const res = await fetch(process.env.LEGACY_URL + c.path, { method: c.method });
+  const body = await res.text();
+  writeFileSync(
+    "golden/" + c.name + ".json",
+    JSON.stringify({ status: res.status, headers: pickHeaders(res), body }, null, 2),
+  );
+}
+\`\`\`
+
+Lưu ý cho golden master:
+
+- Dùng dữ liệu seed cố định. Dữ liệu động làm snapshot flaky.
+- Chuẩn hoá các field không ổn định (timestamp, id sinh ngẫu nhiên, \`requestId\`) trước khi so sánh, nhưng ghi lại danh sách field đã bỏ qua để review.
+- Không ghi dữ liệu production thật vào repo. Dùng dữ liệu đã ẩn danh hoặc dữ liệu tổng hợp.
+
+## Phase 1: Hoàn thiện bộ test trên hệ thống cũ
+
+Trước khi có một dòng NestJS, hãy dựng các công cụ so sánh cần thiết (theo mục chọn theo rủi ro ở trên) và chạy chúng trên hệ thống cũ. Phần này gồm differential testing, DB state diff, side-effect test và A/A test để chứng minh bộ test ổn định. Nếu hệ thống không ghi DB hay không có side-effect thì bỏ phần tương ứng.
+
+### Differential testing và DB state diff
+
+Gửi cùng một request tới cả hai hệ thống, diff kết quả.
+
+\`\`\`typescript
+// tests/differential/run.ts
+import { isDeepStrictEqual } from "node:util";
+
+async function call(base: string, req: Req) {
+  const res = await fetch(base + req.path, {
+    method: req.method,
+    headers: req.headers,
+    body: req.body,
+  });
+  return { status: res.status, body: normalize(await res.json().catch(() => null)) };
+}
+
+for (const req of requests) {
+  const [oldRes, newRes] = await Promise.all([
+    call(process.env.LEGACY_URL!, req),
+    call(process.env.NEW_URL!, req),
+  ]);
+  if (!isDeepStrictEqual(oldRes, newRes)) {
+    console.error("DIFF", req.method, req.path, { oldRes, newRes });
+    process.exitCode = 1;
+  }
+}
+\`\`\`
+
+Với endpoint ghi dữ liệu, response giống nhau chưa đủ. Cần so cả trạng thái database:
+
+1. Dựng hai database giống hệt nhau từ cùng một seed (một cho cũ, một cho mới).
+2. Gọi cùng một request vào mỗi hệ thống.
+3. Dump collection liên quan, bỏ field động (\`_id\`, \`createdAt\`, \`updatedAt\`), rồi diff.
+
+\`\`\`bash
+mongoexport --uri "$LEGACY_DB_URI" --collection orders --sort '{"orderNo":1}' --out legacy-orders.json
+mongoexport --uri "$NEW_DB_URI"    --collection orders --sort '{"orderNo":1}' --out new-orders.json
+diff <(jq 'del(._id, .createdAt, .updatedAt)' legacy-orders.json) \\
+     <(jq 'del(._id, .createdAt, .updatedAt)' new-orders.json)
+\`\`\`
+
+Các khác biệt hay gặp khi đổi framework hoặc ODM: default value của field, kiểu dữ liệu (\`string\` vs \`ObjectId\`, \`Date\` vs \`string\`), field bị bỏ khi \`undefined\`, và thứ tự ghi trong transaction.
+
+### Side-effect test
+
+Một request không chỉ trả response. Nó còn để lại dấu vết ở nơi khác. Những dấu vết này dễ bị bỏ sót nhất khi viết lại code.
+
+- **Redis**: tên key, kiểu dữ liệu, TTL. Sai TTL không làm test API fail nhưng làm cache hoạt động khác hẳn.
+- **Queue job**: tên queue, payload, delay, số lần retry.
+- **Outbound call**: URL, method, header, body gửi tới external API. Dùng một mock server (WireMock hoặc server tự viết) ghi lại mọi request nhận được từ cả hai hệ thống, rồi so sánh.
+- **Email, webhook, log audit**: cùng cách, ghi lại và so.
+
+\`\`\`typescript
+// Sau khi gọi API, kiểm tra Redis giống hệt nhau
+const keys = await redis.keys("session:*");
+for (const key of keys.sort()) {
+  console.log(key, await redis.type(key), await redis.ttl(key));
+}
+\`\`\`
+
+Chạy cùng kịch bản trên cả hai hệ thống rồi diff output. Đây là cách duy nhất bắt được lỗi kiểu "TTL từ 3600 thành -1".
+
+### A/A test: chứng minh bộ test ổn định
+
+Trước khi có hệ thống mới, chạy toàn bộ suite với **hệ thống cũ so với chính nó**: hai instance legacy, hai database dựng từ cùng một seed. Kết quả mong đợi là 0 diff.
+
+\`\`\`bash
+# NEW_URL tạm thời trỏ vào instance legacy thứ hai
+LEGACY_URL=http://legacy-a:3333 NEW_URL=http://legacy-b:3333 npm run test:differential
+\`\`\`
+
+Nếu A/A test còn diff, nguyên nhân nằm ở test chứ không phải ở code mới: field động chưa được chuẩn hoá, thứ tự bản ghi không ổn định, seed không cố định, test phụ thuộc lẫn nhau. Sửa hết ở bước này.
+
+Ngoài A/A test, nên kiểm tra thêm:
+
+- Chạy suite nhiều lần liên tiếp (ví dụ 10 lần), kết quả phải giống nhau.
+- Cố tình đổi một behavior nhỏ trên một bản sao tạm thời của legacy (clone cục bộ, không push, xoá sau khi thử; repo gốc không bị đụng tới) như đổi status code, bỏ một field, ở các endpoint quan trọng như thanh toán và ghi dữ liệu. Suite phải bắt được. Đây là mutation testing thủ công cho black-box suite; test không bắt được thay đổi cố ý thì không đáng tin.
+- Liệt kê endpoint và các nhánh lỗi chưa có case nào (đối chiếu route table của Adonis với danh sách test), và bổ sung.
+
+### Gate: test freeze
+
+Chỉ tạo repo mới khi đạt đủ:
+
+- Suite chạy xanh và lặp lại được trên hệ thống cũ.
+- A/A test cho 0 diff, các field bị bỏ qua đã có danh sách và được review.
+- Mọi endpoint có ít nhất một case thành công và các case lỗi chính.
+- Suite bắt được thay đổi cố ý, và các loại test chọn theo rủi ro đã được làm hoặc loại bỏ có lý do.
+- Các khoảng trống còn lại được ghi lại và chấp nhận có chủ đích.
+- Suite chạy được trong CI chỉ bằng đổi biến môi trường.
+
+Sau thời điểm này, thay đổi bộ test cần được review như thay đổi code production, để không vô tình nới lỏng thước đo trong lúc migrate.
+
+## Phase 2: Port business logic vào package riêng trong repo mới
+
+Vì repo legacy bất biến, không thể "tách logic ngay trên repo cũ". Thay vào đó, tạo repo mới (monorepo) và **port** logic thuần (tính giá, validate, state machine) sang \`packages/domain\`, một package không import bất cứ thứ gì của Adonis hay Nest. Legacy chỉ được đọc để hiểu behavior.
+
+\`\`\`text
+packages/
+├── domain/        # logic thuần, test bằng Jest/Vitest
+├── contracts/     # DTO, schema, error code dùng chung
+└── testing/       # helper cho black-box, golden, diff
+apps/
+└── api/           # NestJS mới
+\`\`\`
+
+Repo legacy nằm ngoài monorepo này, vẫn được deploy nguyên trạng và chỉ được gọi qua \`LEGACY_URL\`.
+
+Cách port để không làm lệch behavior:
+
+- Đọc code legacy để hiểu logic, rồi viết lại trong \`domain\` dưới dạng hàm thuần. Không copy lẫn các phụ thuộc framework (model của Lucid, context của HTTP).
+- Lấy cặp input và output làm test từ black-box suite và golden master (đã ghi từ hệ thống cũ ở Phase 0 và 1), chuyển thành table test cho từng hàm. Đây là function test dựa trên behavior quan sát được từ legacy, không phải test implementation.
+- Với các nhánh mà API không lộ ra được (case biên, lỗi hiếm), bổ sung case vào black-box suite ở Phase 1 để golden master ghi lại, rồi mới port.
+- Function test viết mới trong repo này không phụ thuộc framework, nên dùng lại được ngay cả khi sau này đổi framework tiếp.
+
+### Dùng AI để sinh function test
+
+Có thể cho AI đọc code legacy và sinh function test trong repo mới để tiết kiệm thời gian. Điều kiện quan trọng: **AI chỉ sinh input; expected output phải lấy từ việc chạy hệ thống legacy thật**, không phải từ việc AI đọc code rồi tự suy ra.
+
+Lý do là lập luận vòng tròn. Nếu AI đọc code cũ, viết test và port code từ cùng một cách hiểu, thì hiểu sai chỗ nào cũng sai ở cả hai nơi. Test vẫn xanh nhưng behavior đã lệch, vì test chỉ chứng minh code mới khớp với cách AI hiểu legacy, không phải khớp với legacy.
+
+Quy trình (characterization testing):
+
+1. AI đọc code legacy (chỉ đọc) và liệt kê các nhánh logic, case biên, điều kiện lỗi. Từ đó sinh danh sách **input**.
+2. Chạy từng input qua legacy, qua API hoặc qua hàm chạy trong sandbox chỉ đọc, để ghi **output thật**. Không sửa repo legacy.
+3. Chuyển các cặp input và output thành table test trong \`packages/domain\`.
+4. Port code domain bằng một phiên làm việc hoặc agent khác, không dùng chung ngữ cảnh với phiên viết test, để giảm lỗi hiểu sai bị lặp lại.
+5. Chạy mutation testing (mục bên dưới) để kiểm tra bộ test AI sinh ra có bắt được lỗi hay không. AI hay sinh test có assertion lỏng nên bước này đặc biệt đáng làm.
+6. Người review danh sách case, nhất là các nhánh nghiệp vụ quan trọng. Người luôn chịu trách nhiệm cuối cùng cho kết quả.
+
+Ví dụ prompt cho bước 1 (chỉ yêu cầu input, không yêu cầu expected):
+
+\`\`\`text
+Đọc hàm calculateDiscount trong file legacy (chỉ đọc, không sửa).
+Liệt kê mọi nhánh và điều kiện biên, rồi xuất danh sách input dạng JSON
+(không cần đoán output). Mỗi input kèm một dòng giải thích nhánh nào được kích hoạt.
+\`\`\`
+
+Lưu ý khi áp dụng:
+
+- Sandbox chạy legacy phải dùng dữ liệu giả, không nối production, không chứa credential thật.
+- Không đưa dữ liệu khách hàng thật hay secret vào prompt hay vào file test.
+- Ưu điểm: nhanh hơn viết tay nhiều, thường tìm ra nhánh biên mà người bỏ sót, và phủ được các nhánh mà API không lộ ra.
+- Nhược điểm: AI có thể bỏ sót hành vi ngầm (side effect, thứ tự, giá trị mặc định ở tầng ORM) không nằm trong hàm nó đọc; cần dựng sandbox và tốn thời gian review. Chi phí chính là công dựng sandbox và review case, khoảng vài ngày cho một API vừa (ước lượng thô, cần đo lại trên hệ thống thật).
+
+### Mutation testing cho package domain
+
+Sau khi port \`packages/domain\`, chạy Stryker để kiểm tra function test có thật sự bắt được lỗi.
+
+\`\`\`json
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker/master/packages/core/schema/stryker-schema.json",
+  "mutate": ["src/**/*.ts", "!src/**/*.spec.ts"],
+  "testRunner": "jest",
+  "reporters": ["clear-text", "html"],
+  "thresholds": { "high": 85, "low": 70, "break": 70 },
+  "incremental": true
+}
+\`\`\`
+
+Cách dùng hợp lý:
+
+- Mỗi mutant còn sống (test vẫn xanh dù code đã bị đổi) là một lỗ hổng: thiếu case biên, assertion lỏng hoặc thiếu kiểm tra giá trị trả về. Bổ sung test rồi chạy lại.
+- Đặt ngưỡng vừa phải (ví dụ 70 đến 85) cho logic quan trọng, không đặt 100%. Có mutant tương đương (đổi code nhưng behavior không đổi), loại hết chúng tốn công mà ít giá trị. Ghi lại danh sách mutant chấp nhận bỏ qua, kèm lý do.
+- Mutation testing chậm vì chạy lại test cho từng mutant. Chạy incremental trên file thay đổi, hoặc chạy theo lịch hàng đêm, không chạy mỗi PR.
+- Chỉ nhắm vào code quan trọng (tính giá, state machine, validate), không mutate toàn bộ repo.
+
+### Gate: mutation score
+
+Chỉ chuyển sang dựng app NestJS khi mutation score của \`packages/domain\` đạt ngưỡng đã thống nhất và danh sách mutant bỏ qua đã được review. Khi đó function test mới đáng tin để dùng lại cho cả hai framework.
+
+## Phase 3: Dựng app NestJS
+
+Monorepo đã được tạo ở Phase 2. Chọn công cụ theo quy mô (npm workspaces, pnpm workspaces, Nx, Turborepo). Với team nhỏ, pnpm workspaces cộng Turborepo thường đủ và ít ma sát nhất.
+
+Quy tắc khi migrate từng module:
+
+- Migrate theo route hoặc module, không big bang.
+- Controller NestJS chỉ làm việc của controller: parse request, gọi \`domain\`, trả response đúng format cũ.
+- Giữ nguyên thứ tự middleware ảnh hưởng tới response (auth, rate limit, CORS, body parser). Thứ tự khác nhau có thể đổi status code.
+- Giữ nguyên cấu hình serialize JSON (thứ tự field, \`null\` vs bỏ field, định dạng ngày).
+
+## Phase 4: Chạy bộ test trên NestJS
+
+Lúc này chỉ cần trỏ \`NEW_URL\` vào app NestJS và chạy lại đúng bộ test đã đóng băng. Vì A/A test đã cho 0 diff, mọi diff còn lại đều là behavior thật sự khác nhau.
+
+- Sửa code NestJS cho khớp hệ thống cũ, **không sửa test cho khớp code mới**.
+- Nếu thấy cần đổi test, ghi rõ lý do và review riêng (có thể là test sai từ đầu, nhưng phải chứng minh).
+- Mục tiêu của phase: 0 diff trên black-box, golden master, DB diff và side-effect.
+
+## Phase 5: Shadow traffic
+
+Dữ liệu test tự viết không bao giờ đủ phong phú như traffic thật. Shadow traffic mirror request thật sang hệ thống mới, bỏ response của nó, và chỉ so sánh.
+
+\`\`\`nginx
+location / {
+    mirror /mirror;
+    mirror_request_body on;
+    proxy_pass http://legacy_api;
+}
+
+location = /mirror {
+    internal;
+    proxy_pass http://new_api\$request_uri;
+}
+\`\`\`
+
+Quy tắc an toàn bắt buộc:
+
+- **Chỉ mirror request đọc (GET).** Mirror request ghi sẽ tạo dữ liệu trùng hoặc gọi external API hai lần (gửi email, thanh toán).
+- Trỏ hệ thống mới vào bản sao hoặc replica của database, không phải database production đang ghi.
+- Che dữ liệu nhạy cảm (token, PII) trong log so sánh.
+- Bắt đầu với tỷ lệ nhỏ rồi tăng dần. Theo dõi tải lên hệ thống mới, mirror không được làm chậm request thật.
+
+Tool như GoReplay hay các service mesh có sẵn tính năng mirror cũng làm được việc này nếu hạ tầng của bạn đang dùng.
+
+## Phase 6: Cutover từng phần
+
+Khi differential và shadow traffic đã sạch trong một khoảng thời gian đủ dài:
+
+1. Chuyển một nhóm route nhỏ, ít rủi ro sang NestJS qua load balancer hoặc ingress.
+2. Theo dõi tỷ lệ lỗi 5xx, latency, và số diff còn lại.
+3. Tăng dần theo route hoặc theo phần trăm traffic (canary).
+4. Giữ hệ thống cũ chạy sẵn để rollback chỉ bằng đổi cấu hình, không cần deploy lại.
+5. Chỉ tắt (decommission) hệ thống legacy sau khi chạy ổn định hoàn toàn một chu kỳ nghiệp vụ (ví dụ một tháng đóng sổ).
+
+## Ưu và nhược điểm
+
+- **Ưu điểm**: có bằng chứng khách quan rằng behavior không đổi; rủi ro cutover thấp; rollback nhanh; bộ test dùng lại được cho các lần migrate sau.
+- **Nhược điểm**: tốn công dựng hạ tầng test trước khi thấy dòng code NestJS nào; cần chạy song song hai hệ thống một thời gian (tốn thêm chi phí hạ tầng); golden master cần bảo trì khi nghiệp vụ thay đổi trong lúc migrate.
+- **Chi phí ước lượng**: với một API vừa (khoảng 100 đến 200 endpoint), phần test và công cụ so sánh thường chiếm 30 đến 40% tổng công sức, và con số này là ước lượng thô, hãy tính lại theo hệ thống của bạn.
+
+## Những cái bẫy hay gặp
+
+- **Để AI tự suy ra expected output**: test và code port cùng dựa trên một cách hiểu nên cùng sai. Expected output luôn phải lấy từ legacy chạy thật.
+- **Sửa bug trong lúc migrate**: bug cũ cũng là behavior. Ghi lại, sửa sau cutover.
+- **Thứ tự middleware khác nhau**: dẫn tới status code khác (401 thay vì 403, 400 thay vì 422).
+- **Validation error format**: Adonis (VineJS) và NestJS (class-validator) trả lỗi theo format khác nhau. Cần một lớp chuyển đổi để giữ format cũ.
+- **Múi giờ và định dạng ngày**: lệch một chút là diff toàn bộ response.
+- **Unhandled path**: route không tồn tại, method không hỗ trợ, body quá lớn. Hai framework xử lý khác nhau, hãy thêm các case này vào golden master.
+
+## Tổng kết
+
+1. **Đo trước, viết sau**: hoàn thiện và làm ổn định toàn bộ bộ test trên hệ thống cũ (kể cả A/A test cho 0 diff) trước khi tạo repo mới.
+2. **Test từ bên ngoài**: status, body, header, DB state, Redis, outbound call; không test implementation.
+3. **Giữ repo legacy bất biến**; port business logic sang package thuần trong repo mới, dựa trên input và output đã ghi từ legacy, rồi dùng mutation testing để kiểm tra test của package đó thật sự bắt được lỗi.
+4. **Differential cộng DB diff** bắt lỗi ở endpoint ghi; **side-effect test** bắt lỗi ở những chỗ response không cho thấy.
+5. **Shadow traffic chỉ cho request đọc**, trên bản sao dữ liệu, để lộ ra edge case thật.
+6. **Cutover từng phần** và giữ đường lui bằng cấu hình cho tới khi chạy ổn định.
+`
   }
 ];
 
