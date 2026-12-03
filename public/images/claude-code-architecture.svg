@@ -35,7 +35,7 @@
 
   <rect x="580" y="60" width="300" height="80" rx="10" fill="#ffedd5" stroke="#ea580c"/>
   <text x="730" y="90" text-anchor="middle" fill="#0f172a" font-weight="bold">MCP servers</text>
-  <text x="730" y="112" text-anchor="middle" fill="#475569" font-size="12">GitHub, Jira, Postgres, Slack, AWS</text>
+  <text x="730" y="112" text-anchor="middle" fill="#475569" font-size="12">Slack, Jira, AWS, Postgres, Context7</text>
 
   <rect x="580" y="170" width="300" height="80" rx="10" fill="#ede9fe" stroke="#7c3aed"/>
   <text x="730" y="200" text-anchor="middle" fill="#0f172a" font-weight="bold">Subagents</text>

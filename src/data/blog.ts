@@ -5103,6 +5103,29 @@ description: Dùng khi tạo/review migration PostgreSQL, đặc biệt bảng l
 
 \`description\` quyết định khi nào skill được dùng, nên viết rõ **khi nào** dùng, không chỉ **là gì**.
 
+**Các skill mình hay dùng** (chia theo nhóm việc):
+
+Quy trình làm việc:
+
+- \`verify-spec\`: kiểm tra và làm rõ spec trước khi lập kế hoạch hoặc code. Dùng khi nhận task mới, bug fix, migration hay thay đổi hạ tầng.
+- \`create-plan\`: lập kế hoạch triển khai từng bước. Dùng khi task đủ lớn để cần chia việc.
+- \`code-review\`: review diff hoặc PR để tìm lỗi đúng/sai. Dùng trước khi merge.
+- \`ship-local\`: commit, push và mở PR. Dùng khi code đã review xong.
+
+DevSecOps:
+
+- \`secrets-gitleaks\`: quét secret bị hard-code trong repo và git history. Dùng trước khi commit hoặc trong CI.
+- \`sast-semgrep\`: phân tích tĩnh mã nguồn để tìm lỗ hổng. Dùng khi review code mới.
+- \`sca-trivy\`: quét lỗ hổng của dependency và container image. Dùng trước khi build image hoặc deploy.
+- \`safe-logger\`: che password, token, PII trước khi log hoặc gửi tin nhắn cho người khác. Dùng khi soạn nội dung có log hoặc config.
+
+AWS và IaC:
+
+- \`aws-iam\`: viết IAM policy, trust policy theo least privilege. Dùng khi tạo role hoặc sửa quyền.
+- \`aws-containers\`: triển khai và debug EKS, ECS, Fargate, ECR. Dùng khi làm việc với container trên AWS.
+- \`terraform-style-guide\`: viết Terraform đúng chuẩn và dễ review. Dùng khi tạo hoặc sửa module.
+- \`aws-cdk\`: viết, deploy và sửa lỗi hạ tầng bằng CDK. Dùng khi chọn CDK thay cho Terraform.
+
 **Command vs Skill**
 
 - **Ai kích hoạt**: command do user gọi (\`/name\`); skill do LLM tự chọn dựa vào description.
@@ -5183,6 +5206,21 @@ claude mcp list
 \`\`\`
 
 Scope: \`local\` (chỉ bạn, dự án hiện tại), \`project\` (lưu trong \`.mcp.json\`, commit cho cả team), \`user\` (mọi dự án của bạn).
+
+**Các MCP server mình đang dùng** (cho công việc DevOps):
+
+- **Giao tiếp và quản lý task**: Slack, Atlassian (Jira, Confluence), Gmail, Google Calendar, Google Drive/Docs/Sheets.
+- **Hạ tầng và cloud**: AWS MCP (chạy script boto3, tìm docs AWS), Cloudflare.
+- **Observability**: OpenSearch (tìm log), Grafana.
+- **Database**: PostgreSQL, MySQL, MongoDB, Redis, SQLite.
+- **Dev và test**: Context7 (docs thư viện mới nhất), Chrome DevTools (mở trang, chụp màn hình, Lighthouse), k6 (load test), Postman.
+- **Tiện ích**: markitdown (chuyển file sang markdown), YouTube transcript.
+
+Cách mình dùng cho an toàn:
+
+- Server database chỉ kết nối bằng user read-only; thao tác ghi, xoá và lệnh production vẫn do người chạy.
+- Server nào ít dùng thì tắt, vì danh sách tool của nó vẫn chiếm context.
+- Server nào cần đăng nhập thì dùng OAuth hoặc biến môi trường, không để secret trong \`.mcp.json\`.
 
 **Lưu ý**:
 
