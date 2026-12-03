@@ -84,7 +84,7 @@ export const BUILDER_EVIDENCE: BuilderEvidence[] = [
     status: 'Đang dùng trong môi trường thực tế',
   },
   {
-    slug: 'shaire-salon',
+    slug: 'share-salon',
     proves: 'Từ ý tưởng đến sản phẩm chạy thật cho doanh nghiệp dịch vụ: ra mắt MVP nhanh trên Parse Platform và React, chạy production trên AWS.',
     status: 'Production trên AWS EC2',
   },
